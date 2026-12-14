@@ -724,6 +724,14 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
 
 <script>
 // ── CONFIG ────────────────────────────────────────────────────────────────────
+const UAEADTEC='UAEADTEC';
+const ABAS_UAEADTEC=['Depósito Legal','Normalização','Treinamentos','Atendimento'];
+const SERVICOS_UAEADTEC=[
+  'Nada consta','Circulação','Ficha catalográfica','Multa','Depósito',
+  'Reserva auditório','Presencial','E-mail','Whatsapp'
+];
+const semUAEADTEC=lista=>lista.filter(r=>r.nome!==UAEADTEC);
+
 const BIBLIOTECAS=[
   {nome:'Central',  id:'1lJDi2kYWHq0-IErs3bQGsca7Mi1KWimDojgyJE7GRM0'},
   {nome:'Setorial', id:'1WAR-aNE0K5MH6l4gZMXoFtESHUWX4xPKEaNU03ikjXU'},
@@ -731,7 +739,7 @@ const BIBLIOTECAS=[
   {nome:'UACSA',    id:'1MWqWkD3gMfT4hYVf6vT-y4qGk7VaINi4VeMn7iy5t0Q'},
   {nome:'UABJ',     id:'1U7bB4q_ZJ4ITM78YLYTvnroz9A2kRa9A93dF8gCwKw0'},
   {nome:'CODAI',    id:'1N0cEkzuT-1fL3a7aH-bItRx5qvShe5cZkdCqurQHknQ'},
-  {nome:'UAEADTEC', id:'1lW7-goB0phj_2gJLcdaUFAC4fHxZxyNAf9iLIEDiTsA'},
+  {nome:UAEADTEC, id:'1lW7-goB0phj_2gJLcdaUFAC4fHxZxyNAf9iLIEDiTsA'},
 ];
 const ID_COMUT='1EiO9S5maIwEDHcVIyOo3shbem5sur2vxDDfsLRuaVUg';
 const ID_BASES='1o83fFB4iARSeirWGfLocZEHSyAmiKkLYpZGosZZAjHQ';
@@ -810,6 +818,36 @@ function somaUltimaCol(rows,tri,ano){
     soma+=parseNum(row[row.length-1]);
   }
   return soma;
+}
+
+// Os leitores gerais usam todas as linhas quando não encontram o trimestre.
+// Na UAEADTEC um período sem lançamentos deve continuar vazio.
+function dadosUAEADTEC(abas,tri,ano){
+  const dados={};
+  for(const aba of ABAS_UAEADTEC){
+    const rows=abas[aba];
+    if(!rows?.length)continue;
+    // Normalização usa "Trimeste".
+    const idx=rows[0].findIndex(h=>/^trimestr?e$/i.test(limpa(h)));
+    if(idx<0)continue;
+    dados[aba]=[rows[0],...rows.slice(1).filter(row=>temTri([row[idx]],tri,ano))];
+  }
+  return dados;
+}
+
+function atendimentosUAEADTEC(rows){
+  if(!rows?.length)return [];
+  const chave=s=>limpa(s).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g,'');
+  const header=rows[0].map(chave);
+  const tipo=header.indexOf('tipodeservico'),qtd=header.indexOf('quantidade');
+  if(tipo<0||qtd<0)return [];
+  const totais=new Map();
+  for(const row of rows.slice(1)){
+    const id=chave(row[tipo]);
+    totais.set(id,(totais.get(id)||0)+parseNum(row[qtd]));
+  }
+  return SERVICOS_UAEADTEC.filter(t=>totais.has(chave(t)))
+    .map(tipo=>({tipo,valor:totais.get(chave(tipo))}));
 }
 
 function linhasTipo(rows,tri,ano){
@@ -1116,10 +1154,13 @@ async function loadAll(){
     // Bibliotecas
     const resBibs=await Promise.all(BIBLIOTECAS.map(async bib=>{
       const abas={};
-      const fs=await Promise.all(ABAS_BIB.map(a=>fetchAba(bib.id,a).then(r=>({a,r}))));
+      const fontes=bib.nome===UAEADTEC?ABAS_UAEADTEC:ABAS_BIB;
+      const fs=await Promise.all(fontes.map(a=>fetchAba(bib.id,a).then(r=>({a,r}))));
       fs.forEach(({a,r})=>{if(r)abas[a]=r;});
-      const catalogo=await fetchCatalogo(bib.id);
-      if(catalogo)abas['Catálogo']=catalogo;
+      if(bib.nome!==UAEADTEC){
+        const catalogo=await fetchCatalogo(bib.id);
+        if(catalogo)abas['Catálogo']=catalogo;
+      }
       return{nome:bib.nome,data:abas};
     }));
     G={};
@@ -1151,7 +1192,9 @@ async function loadAll(){
 function renderAll(tri,ano){
   const libs=BIBLIOTECAS.map(b=>b.nome);
   const resumo=libs.map((nome,i)=>{
-    const d=G[nome]||{};
+    const abas=G[nome]||{};
+    const d=nome===UAEADTEC?dadosUAEADTEC(abas,tri,ano):abas;
+    const atendL=nome===UAEADTEC?atendimentosUAEADTEC(d.Atendimento):linhasTipo(d.Atendimento,tri,ano);
     const acervoL=linhasAcervo(d['Acervo']||[],tri,ano);
     const catalogoL=linhasCatalogo(d['Catálogo']||[]);
     const circL  =linhasCirc(d['Circulação']||[],tri,ano);
@@ -1164,7 +1207,7 @@ function renderAll(tri,ano){
     const cadastrosTotal=cadastrosL.reduce((a,l)=>a+(l.usuarios||0),0);
     return{
       nome,cor:CORES[i],
-      atendimentos:somaUltimaCol(d['Atendimento']||[],tri,ano),
+      atendimentos:nome===UAEADTEC?atendL.reduce((a,l)=>a+l.valor,0):somaUltimaCol(d.Atendimento,tri,ano),
       cadastros:   cadastrosTotal,
       eventos:     somaUltimaCol(d['Eventos']||[],tri,ano),
       titulos:     acervoL.reduce((a,l)=>a+l.titulos,0),
@@ -1181,7 +1224,7 @@ function renderAll(tri,ano){
       normPresencial: normD.presencial,
       normOnline:     normD.online,
       acervoL,catalogoL,circL,restL,treinL,depL,multaL,normD,cadastrosL,
-      atendL:linhasTipo(d['Atendimento']||[],tri,ano),
+      atendL,
     };
   });
 
@@ -1215,7 +1258,7 @@ function renderAll(tri,ano){
 
 // ── KPIs ──────────────────────────────────────────────────────────────────────
 function renderKPIs(resumo,tri,ano){
-  const s=k=>resumo.reduce((a,b)=>a+(b[k]||0),0);
+  const fisicas=semUAEADTEC(resumo);
   const kpis=[
     {key:'emp',label:'Empréstimos',cor:'#1d4ed8',bg:'#eff4ff'},
     {key:'dev',label:'Devoluções',cor:'#0f766e',bg:'#f0fdf9'},
@@ -1223,15 +1266,19 @@ function renderKPIs(resumo,tri,ano){
     {key:'exemplares',label:'Novos exemplares',cor:'#854d0e',bg:'#fef3c7'},
     {key:'atendimentos',label:'Atendimentos',cor:'#9f1239',bg:'#fff1f2'},
   ];
-  document.getElementById('kpi-grid').innerHTML=kpis.map(k=>`
+  document.getElementById('kpi-grid').innerHTML=kpis.map(k=>{
+    const dados=k.key==='atendimentos'?resumo:fisicas;
+    const total=dados.reduce((a,r)=>a+r[k.key],0);
+    return `
     <div class="kpi-card">
       <div class="kpi-icon" style="background:${k.bg}">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${k.cor}" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
       </div>
       <div class="kpi-label">${k.label}</div>
-      <div class="kpi-value" style="color:${k.cor}">${fmt(s(k.key))}</div>
-      <div class="kpi-sub">${BIBLIOTECAS.length} bibliotecas · ${tri}º tri ${ano}</div>
-    </div>`).join('');
+      <div class="kpi-value" style="color:${k.cor}">${fmt(total)}</div>
+      <div class="kpi-sub">${dados.length} bibliotecas · ${tri}º tri ${ano}</div>
+    </div>`;
+  }).join('');
 }
 
 function renderNav(){
@@ -1281,24 +1328,28 @@ function areaLabel(k){
 
 // ── GERAL ─────────────────────────────────────────────────────────────────────
 function renderGeralCharts(resumo,libs){
-  mkBar('c-emp',libs,resumo.map(r=>r.emp),CORES);
-  mkBar('c-titulos',libs,resumo.map(r=>r.titulos),'#5b21b6');
-  mkBar('c-exemplares',libs,resumo.map(r=>r.exemplares),'#854d0e');
+  const fisicas=semUAEADTEC(resumo);
+  const nomes=fisicas.map(r=>r.nome),cores=fisicas.map(r=>r.cor);
+  const emprestimos=fisicas.map(r=>r.emp);
+  mkBar('c-emp',nomes,emprestimos,cores);
+  mkBar('c-titulos',nomes,fisicas.map(r=>r.titulos),'#5b21b6');
+  mkBar('c-exemplares',nomes,fisicas.map(r=>r.exemplares),'#854d0e');
   mkBar('c-atend-bar',libs,resumo.map(r=>r.atendimentos),'#9f1239');
   mkBar('c-trein-bar',libs,resumo.map(r=>r.usuariosTrein),'#0369a1');
-  const tot=resumo.reduce((a,b)=>a+b.emp,0);
-  mkDonut('c-pizza',libs,resumo.map(r=>r.emp),CORES);
-  document.getElementById('leg-pizza').innerHTML=libs.map((l,i)=>
-    `<span><span class="leg-sq" style="background:${CORES[i]}"></span>${l} ${tot>0?Math.round(resumo[i].emp/tot*100):0}%</span>`).join('');
+  const tot=emprestimos.reduce((a,b)=>a+b,0);
+  mkDonut('c-pizza',nomes,emprestimos,cores);
+  document.getElementById('leg-pizza').innerHTML=fisicas.map(r=>
+    `<span><span class="leg-sq" style="background:${r.cor}"></span>${r.nome} ${tot>0?Math.round(r.emp/tot*100):0}%</span>`).join('');
 }
 
 function renderTabela(resumo){
   document.getElementById('tabela').innerHTML=resumo.map((r,i)=>{
     return`<tr>
       <td><span class="lib-pill"><span class="lib-pip" style="background:${r.cor}"></span>${r.nome}</span></td>
-      <td class="num">${fmt(r.atendimentos)}</td><td class="num">${fmt(r.emp)}</td>
-      <td class="num">${fmt(r.dev)}</td><td class="num">${fmt(r.titulos)}</td>
-      <td class="num">${fmt(r.exemplares)}</td>
+      <td class="num">${fmt(r.atendimentos)}</td>
+      ${['emp','dev','titulos','exemplares'].map(k=>r.nome===UAEADTEC
+        ?'<td class="num" title="Não se aplica">&mdash;</td>'
+        :`<td class="num">${fmt(r[k])}</td>`).join('')}
       <td class="num">${fmt(r.usuariosTrein)}</td></tr>`;
   }).join('');
 }
@@ -1337,7 +1388,7 @@ function renderAtendimento(resumo,libs){
 }
 
 function renderCadastros(resumo,libs,minhaBibL){
-  const cadResumo=resumo.filter(r=>r.nome!=='UAEADTEC');
+  const cadResumo=semUAEADTEC(resumo);
   const total=cadResumo.reduce((a,r)=>a+(r.cadastros||0),0);
   const totalDigital=minhaBibL.reduce((a,l)=>a+(l.usuarios||0),0);
   document.getElementById('kpi-cadastros').innerHTML=[
@@ -1470,8 +1521,6 @@ function renderAcervoTotal(resumo){
 }
 
 // ── CIRCULAÇÃO ────────────────────────────────────────────────────────────────
-const semUAEADTEC=lista=>lista.filter(r=>r.nome!=='UAEADTEC');
-
 function renderCirculacao(resumo){
   const dados=semUAEADTEC(resumo);
   const eA={},dA={};AREAS_C.forEach(k=>{eA[k]=0;dA[k]=0;});
@@ -1865,14 +1914,15 @@ function renderDetalhe(resumo){
         <div class="detail-name">Biblioteca ${r.nome}</div>
       </div>
       <div class="detail-stats">
+        ${r.nome===UAEADTEC?'':`
         <div class="detail-stat"><div class="detail-stat-label">Empréstimos</div><div class="detail-stat-value" style="color:#1d4ed8">${fmt(r.emp)}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Devoluções</div><div class="detail-stat-value" style="color:#0f766e">${fmt(r.dev)}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Títulos</div><div class="detail-stat-value" style="color:#5b21b6">${fmt(r.titulos)}</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">Exemplares</div><div class="detail-stat-value" style="color:#854d0e">${fmt(r.exemplares)}</div></div>
+        <div class="detail-stat"><div class="detail-stat-label">Exemplares</div><div class="detail-stat-value" style="color:#854d0e">${fmt(r.exemplares)}</div></div>`}
         <div class="detail-stat"><div class="detail-stat-label">Atendimentos</div><div class="detail-stat-value" style="color:#9f1239">${fmt(r.atendimentos)}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Usuários treinados</div><div class="detail-stat-value" style="color:#0369a1">${fmt(r.usuariosTrein)}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Dep. legal recebidos</div><div class="detail-stat-value" style="color:#7c3aed">${fmt(r.depRec)}</div></div>
-        <div class="detail-stat"><div class="detail-stat-label">Multa solidária (kg)</div><div class="detail-stat-value" style="color:#065f46">${fmt(r.kgDoados||0)}</div></div>
+        ${r.nome===UAEADTEC?'':`<div class="detail-stat"><div class="detail-stat-label">Multa solidária (kg)</div><div class="detail-stat-value" style="color:#065f46">${fmt(r.kgDoados||0)}</div></div>`}
         <div class="detail-stat"><div class="detail-stat-label">Norm. presencial</div><div class="detail-stat-value" style="color:#0369a1">${fmt(r.normPresencial||0)}</div></div>
         <div class="detail-stat"><div class="detail-stat-label">Norm. online</div><div class="detail-stat-value" style="color:#b45309">${fmt(r.normOnline||0)}</div></div>
       </div>
@@ -1905,10 +1955,11 @@ function renderProgress(resumo){
   ];
   let html='';
   inds.forEach(ind=>{
-    const vals=resumo.map(r=>r[ind.key]);
+    const dados=['atendimentos','usuariosTrein'].includes(ind.key)?resumo:semUAEADTEC(resumo);
+    const vals=dados.map(r=>r[ind.key]);
     const mx=Math.max(...vals,1);
     html+=`<div style="margin-bottom:20px"><div style="font-size:11px;font-weight:600;color:var(--text2);margin-bottom:8px;text-transform:uppercase;letter-spacing:.04em">${ind.label}</div>`;
-    resumo.forEach((r,i)=>{html+=`<div class="progress-row"><div class="progress-label">${r.nome}</div>
+    dados.forEach(r=>{html+=`<div class="progress-row"><div class="progress-label">${r.nome}</div>
       <div class="progress-bar-bg"><div class="progress-bar-fill" style="width:${Math.round(r[ind.key]/mx*100)}%;background:${ind.cor}"></div></div>
       <div class="progress-val">${fmt(r[ind.key])}</div></div>`;});
     html+='</div>';
