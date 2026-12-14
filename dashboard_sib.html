@@ -203,7 +203,7 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     <div class="controls">
       <div class="select-wrap">
         <select id="sel-tri" onchange="loadAll()">
-          <option value="1">1º trimestre</option>
+          <option value="1" selected>1º trimestre</option>
           <option value="2">2º trimestre</option>
           <option value="3">3º trimestre</option>
           <option value="4">4º trimestre</option>
@@ -303,7 +303,8 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--text);min
     <div id="view-atendimento" class="view">
       <div class="kpi-grid" id="kpi-atendimento"></div>
       <div class="section-title">Atendimentos por biblioteca</div>
-      <div class="charts-row cols-2">
+      <div class="info-banner" id="atendimento-aviso" role="status" hidden></div>
+      <div class="charts-row cols-2" id="atendimento-graficos">
         <div class="card">
           <div class="card-title">Total de atendimentos</div>
           <div class="card-sub">Por biblioteca no trimestre</div>
@@ -770,7 +771,8 @@ const temTri=(row,tri,ano)=>row.some(c=>c&&c.includes(`T${tri} ${ano}`));
 
 async function fetchAba(id,aba){
   try{
-    const r=await fetch(`https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(aba)}`);
+    const url=`https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(aba)}`;
+    const r=aba==='Atendimento'?await fetch(url+'&headers=1',{cache:'no-store'}):await fetch(url);
     if(!r.ok)return null;
     const t=await r.text();
     return t.trim()?parseCSV(t):null;
@@ -825,6 +827,7 @@ function somaUltimaCol(rows,tri,ano){
 function dadosUAEADTEC(abas,tri,ano){
   const dados={};
   for(const aba of ABAS_UAEADTEC){
+    if(aba==='Atendimento')continue;
     const rows=abas[aba];
     if(!rows?.length)continue;
     // Normalização usa "Trimeste".
@@ -835,34 +838,37 @@ function dadosUAEADTEC(abas,tri,ano){
   return dados;
 }
 
-function atendimentosUAEADTEC(rows){
-  if(!rows?.length)return [];
+function lerAtendimento(rows,nome,tri,ano){
+  const semDados=avisoAtend=>({atendL:[],atendimentos:null,avisoAtend});
+  if(!rows?.length)return semDados('Planilha indisponível');
   const chave=s=>limpa(s).toLowerCase().normalize('NFD').replace(/[^a-z0-9]/g,'');
   const header=rows[0].map(chave);
-  const tipo=header.indexOf('tipodeservico'),qtd=header.indexOf('quantidade');
-  if(tipo<0||qtd<0)return [];
+  // O CODAI usa a primeira coluna sem título para o tipo de serviço.
+  const tipo=Math.max(0,header.indexOf('tipodeservico'));
+  const qtd=header.indexOf('quantidade'),periodo=header.indexOf('trimestre');
+  if(qtd<0||periodo<0)return semDados('Confira as colunas Quantidade e Trimestre');
+  const servicos=nome===UAEADTEC?new Map(SERVICOS_UAEADTEC.map(t=>[chave(t),t])):null;
   const totais=new Map();
+  const disponiveis=new Set();
   for(const row of rows.slice(1)){
-    const id=chave(row[tipo]);
-    totais.set(id,(totais.get(id)||0)+parseNum(row[qtd]));
+    const servico=servicos?servicos.get(chave(row[tipo])):limpa(row[tipo]);
+    const quantidade=limpa(row[qtd]);
+    if(!servico||!/^\d[\d.]*(,\d+)?$/.test(quantidade))continue;
+    // Algumas bibliotecas acrescentam os meses depois de "T1 2026".
+    const data=limpa(row[periodo]).match(/^T\s*([1-4])\s+(\d{4})\b/i);
+    if(!data||Number(data[2])!==ano)continue;
+    const trimestre=Number(data[1]);
+    disponiveis.add(trimestre);
+    if(trimestre!==tri)continue;
+    totais.set(servico,(totais.get(servico)||0)+parseNum(quantidade));
   }
-  return SERVICOS_UAEADTEC.filter(t=>totais.has(chave(t)))
-    .map(tipo=>({tipo,valor:totais.get(chave(tipo))}));
-}
-
-function linhasTipo(rows,tri,ano){
-  if(!rows||!rows.length)return[];
-  const out=[];let f=false;
-  for(const row of rows){
-    if(!row||row.length<2)continue;
-    const tipo=limpa(row[0]);if(!tipo)continue;
-    if(temTri(row,tri,ano)){out.push({tipo,valor:parseNum(row[row.length-1])});f=true;}
+  if(!totais.size){
+    const periodos=[...disponiveis].sort().map(t=>t+'º tri').join(', ');
+    return semDados(periodos?`Sem dados no ${tri}º trimestre. Dados em ${ano}: ${periodos}.`:`Sem dados em ${ano}`);
   }
-  if(!f)for(let i=1;i<rows.length;i++){
-    const row=rows[i];if(!row||row.length<2)continue;
-    const tipo=limpa(row[0]);if(tipo)out.push({tipo,valor:parseNum(row[row.length-1])});
-  }
-  return out;
+  const tipos=servicos?SERVICOS_UAEADTEC.filter(t=>totais.has(t)):[...totais.keys()];
+  const atendL=tipos.map(tipo=>({tipo,valor:totais.get(tipo)}));
+  return {atendL,atendimentos:atendL.reduce((s,l)=>s+l.valor,0)};
 }
 
 // Catálogo: títulos, exemplares, tipo de aquisição e área do conhecimento.
@@ -1163,9 +1169,6 @@ async function loadAll(){
       }
       return{nome:bib.nome,data:abas};
     }));
-    G={};
-    resBibs.forEach(({nome,data})=>{G[nome]=data;});
-
     // Serviços centrais
     const [comutRows,basesRows,minhaBibRows,catalogacaoRows]=await Promise.all([
       fetchAba(ID_COMUT,'COMUT'),
@@ -1173,6 +1176,9 @@ async function loadAll(){
       fetchAba(ID_MINHA_BIB,'Minha Biblioteca'),
       fetchAba(ID_CATALOGACAO,'Catalogação').then(r=>r||fetchPrimeiraAba(ID_CATALOGACAO)),
     ]);
+    if(tri!==getTri()||ano!==getAno())return;
+    G={};
+    resBibs.forEach(({nome,data})=>{G[nome]=data;});
     G._comut=comutRows||[];
     G._bases=basesRows||[];
     G._minhaBib=minhaBibRows||[];
@@ -1183,6 +1189,7 @@ async function loadAll(){
     document.getElementById('content').style.display='block';
     document.getElementById('page-meta').textContent=`${tri}º trimestre de ${ano} · ${BIBLIOTECAS.length} bibliotecas + serviços centrais · atualizado agora`;
   }catch(e){
+    if(tri!==getTri()||ano!==getAno())return;
     document.getElementById('loading').style.display='none';
     document.getElementById('error-box').style.display='block';
     document.getElementById('error-box').textContent=`Erro ao carregar dados: ${e.message}. Verifique se as planilhas estão públicas.`;
@@ -1194,7 +1201,6 @@ function renderAll(tri,ano){
   const resumo=libs.map((nome,i)=>{
     const abas=G[nome]||{};
     const d=nome===UAEADTEC?dadosUAEADTEC(abas,tri,ano):abas;
-    const atendL=nome===UAEADTEC?atendimentosUAEADTEC(d.Atendimento):linhasTipo(d.Atendimento,tri,ano);
     const acervoL=linhasAcervo(d['Acervo']||[],tri,ano);
     const catalogoL=linhasCatalogo(d['Catálogo']||[]);
     const circL  =linhasCirc(d['Circulação']||[],tri,ano);
@@ -1207,7 +1213,7 @@ function renderAll(tri,ano){
     const cadastrosTotal=cadastrosL.reduce((a,l)=>a+(l.usuarios||0),0);
     return{
       nome,cor:CORES[i],
-      atendimentos:nome===UAEADTEC?atendL.reduce((a,l)=>a+l.valor,0):somaUltimaCol(d.Atendimento,tri,ano),
+      ...lerAtendimento(abas.Atendimento,nome,tri,ano),
       cadastros:   cadastrosTotal,
       eventos:     somaUltimaCol(d['Eventos']||[],tri,ano),
       titulos:     acervoL.reduce((a,l)=>a+l.titulos,0),
@@ -1224,7 +1230,6 @@ function renderAll(tri,ano){
       normPresencial: normD.presencial,
       normOnline:     normD.online,
       acervoL,catalogoL,circL,restL,treinL,depL,multaL,normD,cadastrosL,
-      atendL,
     };
   });
 
@@ -1237,7 +1242,7 @@ function renderAll(tri,ano){
   renderNav();
   renderGeralCharts(resumo,libs);
   renderTabela(resumo);
-  renderAtendimento(resumo,libs);
+  renderAtendimento(resumo,libs,tri,ano);
   renderCadastros(resumo,libs,minhaBibL);
   renderAcervo(resumo);
   renderAcervoTotal(resumo);
@@ -1267,8 +1272,9 @@ function renderKPIs(resumo,tri,ano){
     {key:'atendimentos',label:'Atendimentos',cor:'#9f1239',bg:'#fff1f2'},
   ];
   document.getElementById('kpi-grid').innerHTML=kpis.map(k=>{
-    const dados=k.key==='atendimentos'?resumo:fisicas;
-    const total=dados.reduce((a,r)=>a+r[k.key],0);
+    const dados=k.key==='atendimentos'?resumo.filter(r=>r.atendimentos!==null):fisicas;
+    const total=dados.length?dados.reduce((a,r)=>a+r[k.key],0):null;
+    const cobertura=dados.length?`${dados.length} ${dados.length===1?'biblioteca':'bibliotecas'}`:'Sem dados';
     return `
     <div class="kpi-card">
       <div class="kpi-icon" style="background:${k.bg}">
@@ -1276,7 +1282,7 @@ function renderKPIs(resumo,tri,ano){
       </div>
       <div class="kpi-label">${k.label}</div>
       <div class="kpi-value" style="color:${k.cor}">${fmt(total)}</div>
-      <div class="kpi-sub">${dados.length} bibliotecas · ${tri}º tri ${ano}</div>
+      <div class="kpi-sub">${cobertura} · ${tri}º tri ${ano}</div>
     </div>`;
   }).join('');
 }
@@ -1355,36 +1361,29 @@ function renderTabela(resumo){
 }
 
 // ── ACERVO ────────────────────────────────────────────────────────────────────
-function renderAtendimento(resumo,libs){
-  const total=resumo.reduce((a,r)=>a+(r.atendimentos||0),0);
-  const tipoMap={};
-  resumo.forEach(r=>(r.atendL||[]).forEach(l=>{
-    if(l.tipo)tipoMap[l.tipo]=(tipoMap[l.tipo]||0)+(l.valor||0);
+function renderAtendimento(resumo,libs,tri,ano){
+  const comDados=resumo.filter(r=>r.atendimentos!==null);
+  const total=comDados.length?comDados.reduce((a,r)=>a+r.atendimentos,0):null;
+  const aviso=document.getElementById('atendimento-aviso');
+  aviso.hidden=comDados.length>0;
+  aviso.textContent=comDados.length?'':`Sem dados de atendimento disponíveis para o ${tri}º trimestre de ${ano}.`;
+  document.getElementById('atendimento-graficos').style.display=comDados.length?'':'none';
+  const tipoMap=Object.create(null);
+  comDados.forEach(r=>r.atendL.forEach(l=>{
+    tipoMap[l.tipo]=(tipoMap[l.tipo]||0)+l.valor;
   }));
   const tipoLabels=Object.keys(tipoMap).sort((a,b)=>tipoMap[b]-tipoMap[a]);
   const tipoVals=tipoLabels.map(k=>tipoMap[k]);
-  document.getElementById('atend-tipos-sub').textContent=`Total consolidado das ${BIBLIOTECAS.length} bibliotecas`;
+  document.getElementById('atend-tipos-sub').textContent=`Dados de ${comDados.length} das ${resumo.length} bibliotecas`;
   document.getElementById('kpi-atendimento').innerHTML=[
     {label:'Total de atendimentos',val:total,cor:'#9f1239'},
-    {label:'Tipos de atendimento',val:tipoLabels.length,cor:'#1d4ed8'},
-    {label:'Bibliotecas com atendimento',val:resumo.filter(r=>(r.atendimentos||0)>0).length,cor:'#0f766e'},
+    {label:'Tipos de atendimento',val:comDados.length?tipoLabels.length:null,cor:'#1d4ed8'},
+    {label:'Bibliotecas com atendimento',val:comDados.length?comDados.filter(r=>r.atendimentos>0).length:null,cor:'#0f766e'},
   ].map(k=>`<div class="kpi-card"><div class="kpi-label">${k.label}</div><div class="kpi-value" style="color:${k.cor}">${fmt(k.val)}</div></div>`).join('');
-  mkBar('c-atend-lib',libs,resumo.map(r=>r.atendimentos||0),resumo.map(r=>r.cor));
+  mkBar('c-atend-lib',libs,resumo.map(r=>r.atendimentos),resumo.map(r=>r.cor));
   mkDonut('c-atend-tipos',tipoLabels,tipoVals,CORES10);
   document.getElementById('leg-atend-tipos').innerHTML=tipoLabels.map((l,i)=>
     `<span><span class="leg-sq" style="background:${CORES10[i%CORES10.length]}"></span>${l} ${total>0?Math.round(tipoVals[i]/total*100):0}%</span>`).join('');
-  document.getElementById('atendimento-grid').innerHTML=resumo.map(r=>{
-    const totalLib=(r.atendL||[]).reduce((a,b)=>a+(b.valor||0),0);
-    const rows=(r.atendL||[]).length===0?semD(3):(r.atendL||[]).map(l=>{
-      const pct=totalLib>0?Math.round((l.valor||0)/totalLib*100):0;
-      return`<tr><td>${l.tipo}</td><td class="num">${fmt(l.valor)}</td><td class="pct">${pct}%</td></tr>`;
-    }).join('');
-    return`<div class="card"><div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
-      <span style="width:9px;height:9px;border-radius:50%;background:${r.cor};flex-shrink:0"></span>
-      <span style="font-size:13px;font-weight:600">${r.nome}</span>
-      <span style="margin-left:auto;font-size:11px;color:var(--text3)">Total: ${fmt(totalLib)}</span></div>
-      <table class="dt"><thead><tr><th>Tipo de atendimento</th><th style="text-align:right">Qtd.</th><th style="text-align:right">%</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-  }).join('');
 }
 
 function renderCadastros(resumo,libs,minhaBibL){
@@ -1930,19 +1929,22 @@ function renderDetalhe(resumo){
 }
 
 function renderTipos(resumo){
-  document.getElementById('tipos-grid').innerHTML=resumo.map((r,i)=>{
-    const total=r.atendL.reduce((a,b)=>a+b.valor,0);
-    const rows=r.atendL.length===0?semD(3):r.atendL.map(l=>{
+  const cards=resumo.map(r=>{
+    const total=r.atendimentos;
+    const rows=r.atendL.map(l=>{
       const pct=total>0?Math.round(l.valor/total*100):0;
       return`<tr><td>${l.tipo}</td><td class="num">${fmt(l.valor)}</td><td class="pct">${pct}%</td></tr>`;}).join('');
     return`<div class="card">
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px">
-        <span style="width:9px;height:9px;border-radius:50%;background:${CORES[i]};flex-shrink:0"></span>
+        <span style="width:9px;height:9px;border-radius:50%;background:${r.cor};flex-shrink:0"></span>
         <span style="font-size:13px;font-weight:600">${r.nome}</span>
-        <span style="margin-left:auto;font-size:11px;color:var(--text3)">Total: ${fmt(total)}</span>
+        ${total===null?'':`<span style="margin-left:auto;font-size:11px;color:var(--text3)">Total: ${fmt(total)}</span>`}
       </div>
+      ${r.avisoAtend?`<div class="card-sub">${r.avisoAtend}</div>`:`
       <table class="dt"><thead><tr><th>Tipo de atendimento</th><th style="text-align:right">Qtd.</th><th style="text-align:right">%</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>`;}).join('');
+      <tbody>${rows}</tbody></table>`}</div>`;}).join('');
+  document.getElementById('atendimento-grid').innerHTML=cards;
+  document.getElementById('tipos-grid').innerHTML=cards;
 }
 
 function renderProgress(resumo){
@@ -1990,7 +1992,6 @@ function subTab(el,prefix,panel){
 
 // ── INÍCIO ────────────────────────────────────────────────────────────────────
 const anoAtual=new Date().getFullYear();
-const triAtual=Math.floor(new Date().getMonth()/3)+1;
 const selAno=document.getElementById('sel-ano');
 [anoAtual-1,anoAtual].forEach(a=>{
   const opt=document.createElement('option');
@@ -1998,7 +1999,6 @@ const selAno=document.getElementById('sel-ano');
   if(a===anoAtual)opt.selected=true;
   selAno.appendChild(opt);
 });
-document.getElementById('sel-tri').value=triAtual;
 loadAll();
 </script>
 </body>
